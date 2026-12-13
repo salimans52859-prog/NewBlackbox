@@ -1,0 +1,150 @@
+
+name: Build APK and AAR
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
+    steps:
+
+      # 1. Checkout Code
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      # 2. Setup JDK 21
+      - name: Setup JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      # 3. Verify Java
+      - name: Verify Java
+        run: |
+          java -version
+          echo "JAVA_HOME=$JAVA_HOME"
+
+      # 4. Setup Android SDK
+      - name: Setup Android SDK
+        run: |
+          echo "Checking Android SDK..."
+
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: SDK Manager not found!"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+          echo "SDK Manager Found"
+
+      # 5. Accept SDK Licenses
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" --licenses || true
+
+      # 6. Install Android SDK
+      - name: Install Android SDK
+        run: |
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0"
+
+      # 7. Verify Android SDK
+      - name: Verify Android SDK
+        run: |
+          java -version
+          "$SDKMANAGER" --version
+          adb version
+
+      # 8. Grant Gradle Permission
+      - name: Grant execute permission for gradlew
+        run: |
+          test -f gradlew
+          chmod +x ./gradlew
+
+      # 9. Build APKs and AARs
+      - name: Build APKs and AARs
+        run: |
+          ./gradlew \
+            assembleDebug \
+            assembleRelease \
+            :Bcore:assembleDebug \
+            :Bcore:assembleRelease \
+            :black-reflection:assemble \
+            :compiler:assemble \
+            --no-daemon \
+            --stacktrace
+
+      # 10. Collect All Build Files
+      - name: Collect Build Files
+        run: |
+          mkdir -p output
+
+          find . -type f \
+            \( -name "*.apk" \
+            -o -name "*.aab" \
+            -o -name "*.aar" \
+            -o -name "*.jar" \
+            -o -name "*.so" \
+            -o -name "mapping.txt" \) \
+            -not -path "./.git/*" \
+            -not -path "./.gradle/*" \
+            -print0 |
+          while IFS= read -r -d '' FILE; do
+            mkdir -p "output/$(dirname "$FILE")"
+            cp "$FILE" "output/$FILE"
+          done
+
+          echo "========== BUILD FILES =========="
+
+          find output -type f
+
+          if [ -z "$(find output -type f -print -quit)" ]; then
+            echo "ERROR: No build files found!"
+            exit 1
+          fi
+
+      # 11. Upload All Build Files
+      - name: Upload All Build Files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-All-Build-Files
+          path: output/
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 7
+
+      # 12. Complete
+      - name: Complete Job
+        if: success()
+        run: |
+          echo "================================"
+          echo "BUILD COMPLETED SUCCESSFULLY"
+          echo "ALL BUILD FILES UPLOADED"
+          echo "================================"
